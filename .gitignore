@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Datos pesados, cachés y salidas generadas
+data/gallery/
+data/negatives/
+data/cache/
+data/annotations/
+outputs/
+
+# Archivos de sistema / editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
