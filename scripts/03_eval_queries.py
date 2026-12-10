@@ -13,17 +13,20 @@ if str(ROOT_DIR) not in sys.path:
 
 from src.exemplar_svm import ExemplarSVMConfig, rank_gallery, train_exemplar_svm
 from src.features import HOGConfig, extract_hog_from_path, list_images
+from src.hog_pyramid import parse_pyramid_scales, rank_gallery_pyramid
 from src.metrics import summarize_query_ranking
 
 
 def infer_expected_prefix(query_path: Path) -> str:
-    """
-    Infiere 'paris_<monumento>_' a partir del nombre del archivo consulta,
-    por ejemplo 'notredame_pintura1.jpg' -> 'paris_notredame_'.
-    """
-    stem = query_path.stem.lower()
-    monument = stem.split("_", 1)[0]
-    return f"paris_{monument}_"
+    location = query_path.stem.lower().split("_painting", 1)[0]
+    aliases = {
+        "eiffel_tower": "eiffel",
+        "moulin_rouge": "moulinrouge",
+        "mouling_rouge": "moulinrouge",
+        "sacre_coeur": "sacrecoeur",
+        "triomphe_arc": "triomphe",
+    }
+    return f"paris_{aliases.get(location, location)}_"
 
 
 def parse_args() -> argparse.Namespace:
@@ -40,7 +43,10 @@ def parse_args() -> argparse.Namespace:
         "--cache-dir",
         type=Path,
         default=ROOT_DIR / "data" / "cache",
-        help="Directorio con neg_hog.npy, gallery_hog.npy y gallery_paths.json.",
+        help=(
+            "Directorio con neg_hog.npy y gallery_paths.json; "
+            "gallery_hog.npy también se usa en modo clásico."
+        ),
     )
     parser.add_argument(
         "--out-dir",
@@ -54,6 +60,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--orientations", type=int, default=9)
     parser.add_argument("--pixels-per-cell", type=int, default=16)
     parser.add_argument("--cells-per-block", type=int, default=2)
+    parser.add_argument(
+        "--pyramid-scales",
+        type=parse_pyramid_scales,
+        default=None,
+        metavar="SCALES",
+        help=(
+            "Activa la búsqueda HoG con ventanas deslizantes y NMS. "
+            "Escalas de imagen separadas por coma, por ejemplo 1,0.5,0.25."
+        ),
+    )
+    parser.add_argument("--nms-iou", type=float, default=0.5)
     # Parámetros Exemplar-SVM
     parser.add_argument("--c", type=float, default=0.01)
     parser.add_argument("--max-iter", type=int, default=2000)
@@ -70,10 +87,17 @@ def main() -> None:
 
     query_files = list_images(args.queries_dir, recursive=False)
     neg_hog = np.load(args.cache_dir / "neg_hog.npy")
-    gallery_hog = np.load(args.cache_dir / "gallery_hog.npy")
     gallery_paths: list[str] = json.loads(
         (args.cache_dir / "gallery_paths.json").read_text(encoding="utf-8")
     )
+    gallery_hog = None
+    if args.pyramid_scales is None:
+        gallery_hog = np.load(args.cache_dir / "gallery_hog.npy")
+        if len(gallery_paths) != gallery_hog.shape[0]:
+            raise RuntimeError(
+                f"Desalineación entre gallery_paths ({len(gallery_paths)}) "
+                f"y gallery_hog ({gallery_hog.shape[0]})."
+            )
 
     hog_config = HOGConfig(
         image_size=(args.image_size, args.image_size),
@@ -97,14 +121,27 @@ def main() -> None:
         expected_prefix = infer_expected_prefix(q_path)
         q_feat = extract_hog_from_path(q_path, config=hog_config)
         model = train_exemplar_svm(q_feat, neg_hog, config=svm_config)
-        ranking = rank_gallery(model, gallery_hog, gallery_paths=gallery_paths)
+        if args.pyramid_scales is None:
+            if gallery_hog is None:
+                raise RuntimeError("No se cargaron los descriptores HOG de la galería.")
+            ranking = rank_gallery(
+                model, gallery_hog, gallery_paths=gallery_paths
+            )
+        else:
+            ranking = rank_gallery_pyramid(
+                model,
+                gallery_paths,
+                hog_config,
+                args.pyramid_scales,
+                nms_iou=args.nms_iou,
+            )
         elapsed = time.perf_counter() - t0
 
         summary = summarize_query_ranking(
             ranking,
             expected_prefix=expected_prefix,
             k_values=(1, 5, 10, 20, 50),
-            total_gallery=gallery_hog.shape[0],
+            total_gallery=len(gallery_paths),
         )
 
         record = {
@@ -112,6 +149,10 @@ def main() -> None:
             "expected_prefix": expected_prefix,
             "active_negatives": int(len(model.active_neg_indices)),
             "elapsed_sec": round(elapsed, 2),
+            "pyramid_scales": (
+                list(args.pyramid_scales) if args.pyramid_scales is not None else None
+            ),
+            "nms_iou": args.nms_iou if args.pyramid_scales is not None else None,
             "best_rank": summary["best_rank"],
             "ap": round(float(summary["ap"]), 4),
             "recall@1": summary["recall_at_k"][1],
@@ -124,6 +165,13 @@ def main() -> None:
                     "rank": item["rank"],
                     "score": round(float(item["score"]), 4),
                     "file": Path(item["path"]).name,
+                    "detections": [
+                        {
+                            **detection,
+                            "score": round(float(detection["score"]), 4),
+                        }
+                        for detection in item.get("detections", [])
+                    ],
                 }
                 for item in ranking[: args.top_k]
             ],

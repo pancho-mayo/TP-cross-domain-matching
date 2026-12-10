@@ -15,6 +15,7 @@ data/negatives/
 data/cache/
 data/annotations/
 outputs/
+.\data\
 
 # Archivos de sistema / editores
 .DS_Store

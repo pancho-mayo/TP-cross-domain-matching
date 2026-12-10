@@ -92,6 +92,26 @@ def extract_hog_from_path(
     return np.asarray(feat, dtype=np.float32)
 
 
+def extract_hog_feature_map(
+    image: Image.Image,
+    config: HOGConfig = HOGConfig(),
+) -> np.ndarray:
+    """Calcula HoG por bloque, conservando las dimensiones espaciales."""
+    rgb = np.asarray(image.convert("RGB"), dtype=np.float64)
+    gray = rgb2gray(rgb)
+    return np.asarray(
+        hog(
+            gray,
+            orientations=config.orientations,
+            pixels_per_cell=config.pixels_per_cell,
+            cells_per_block=config.cells_per_block,
+            block_norm=config.block_norm,
+            feature_vector=False,
+        ),
+        dtype=np.float32,
+    )
+
+
 def extract_hog_batch(
     image_paths: list[Path],
     config: HOGConfig = HOGConfig(),
